@@ -1,13 +1,17 @@
-﻿import os
+﻿import csv
+import io
+from pathlib import Path
 from typing import List, Dict, Any
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from app.risk_scorer import evaluate_shipment_risk
 from app.ops_agent import generate_remediation_plan
 
-app = FastAPI(title="Synerbyte Supply Chain Control Tower", version="1.0.0")
+app = FastAPI(title="Synerbyte Supply Chain Control Tower", version="1.1.0")
+
+CSV_FEED_PATH = Path(__file__).resolve().parent.parent / "data" / "shipments_feed.csv"
 
 
 class ShipmentInput(BaseModel):
@@ -24,65 +28,34 @@ class ShipmentInput(BaseModel):
     is_weekend_ahead: bool = False
 
 
-SHIPMENTS_DB: List[Dict[str, Any]] = [
-    {
-        "shipment_id": "SHP-2026-8841",
-        "customer_name": "Industrie Auto Lyon",
-        "route": "Lyon -> Madrid",
-        "customer_tier": "TIER_1",
-        "carrier_id": "CARRIER_A",
-        "distance_km": 1120,
-        "current_stage": "CREATED",
-        "hours_until_eta": 20.0,
-        "hours_since_last_scan": 16.0,
-        "pallets": 6,
-        "is_weekend_ahead": True,
-        "operator_approved": False,
-    },
-    {
-        "shipment_id": "SHP-2026-8842",
-        "customer_name": "PharmaDistrib Sud",
-        "route": "Marseille -> Paris",
-        "customer_tier": "TIER_1",
-        "carrier_id": "CARRIER_B",
-        "distance_km": 775,
-        "current_stage": "IN_TRANSIT_HUB",
-        "hours_until_eta": 9.5,
-        "hours_since_last_scan": 19.0,
-        "pallets": 4,
-        "is_weekend_ahead": False,
-        "operator_approved": False,
-    },
-    {
-        "shipment_id": "SHP-2026-8843",
-        "customer_name": "Retail Nord Logistique",
-        "route": "Lille -> Bordeaux",
-        "customer_tier": "TIER_2",
-        "carrier_id": "CARRIER_C",
-        "distance_km": 780,
-        "current_stage": "IN_TRANSIT_HUB",
-        "hours_until_eta": 14.0,
-        "hours_since_last_scan": 3.0,
-        "pallets": 2,
-        "is_weekend_ahead": False,
-        "operator_approved": False,
-    },
-    {
-        "shipment_id": "SHP-2026-8844",
-        "customer_name": "AgroFrais Ouest",
-        "route": "Nantes -> Strasbourg",
-        "customer_tier": "TIER_2",
-        "carrier_id": "CARRIER_A",
-        "distance_km": 830,
-        "current_stage": "PICKED_UP",
-        "hours_until_eta": 15.0,
-        "hours_since_last_scan": 6.0,
-        "pallets": 5,
-        "is_weekend_ahead": False,
-        "operator_approved": False,
-    },
-]
+def parse_csv_content(text: str) -> List[Dict[str, Any]]:
+    reader = csv.DictReader(io.StringIO(text.strip()))
+    rows: List[Dict[str, Any]] = []
+    for row in reader:
+        rows.append({
+            "shipment_id": row["shipment_id"].strip(),
+            "customer_name": row["customer_name"].strip(),
+            "route": row["route"].strip(),
+            "customer_tier": row["customer_tier"].strip(),
+            "carrier_id": row["carrier_id"].strip(),
+            "distance_km": float(row["distance_km"]),
+            "current_stage": row["current_stage"].strip(),
+            "hours_until_eta": float(row["hours_until_eta"]),
+            "hours_since_last_scan": float(row["hours_since_last_scan"]),
+            "pallets": int(row.get("pallets", 1)),
+            "is_weekend_ahead": str(row.get("is_weekend_ahead", "false")).strip().lower() in ("true", "1", "yes", "oui"),
+            "operator_approved": False,
+        })
+    return rows
 
+
+def load_default_csv() -> List[Dict[str, Any]]:
+    if CSV_FEED_PATH.exists():
+        return parse_csv_content(CSV_FEED_PATH.read_text(encoding="utf-8-sig"))
+    return []
+
+
+SHIPMENTS_DB: List[Dict[str, Any]] = load_default_csv()
 PLANS_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
@@ -120,6 +93,30 @@ def add_shipment(payload: ShipmentInput):
     SHIPMENTS_DB.insert(0, data)
     PLANS_CACHE.pop(payload.shipment_id, None)
     return {"status": "created", "shipment_id": payload.shipment_id}
+
+
+@app.post("/api/shipments/reload-csv")
+def reload_csv():
+    global SHIPMENTS_DB
+    PLANS_CACHE.clear()
+    SHIPMENTS_DB = load_default_csv()
+    return {"status": "reloaded", "count": len(SHIPMENTS_DB)}
+
+
+@app.post("/api/shipments/upload-csv")
+async def upload_csv(file: UploadFile = File(...)):
+    global SHIPMENTS_DB
+    raw_bytes = await file.read()
+    try:
+        decoded = raw_bytes.decode("utf-8-sig")
+        parsed_rows = parse_csv_content(decoded)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid CSV format: {exc}")
+    if not parsed_rows:
+        raise HTTPException(status_code=400, detail="CSV file is empty")
+    PLANS_CACHE.clear()
+    SHIPMENTS_DB = parsed_rows
+    return {"status": "uploaded", "count": len(SHIPMENTS_DB)}
 
 
 @app.post("/api/shipments/{shipment_id}/approve")
@@ -177,8 +174,14 @@ def control_tower_ui():
         <title>Synerbyte — Supply Chain Control Tower</title>
         <style>
             body {{ background:#0b1120; color:#e2e8f0; font-family:'Segoe UI',system-ui,sans-serif; margin:0; padding:28px; }}
+            .topbar {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px; margin-bottom:24px; }}
             h1 {{ color:#38bdf8; margin:0 0 6px 0; font-size:26px; }}
-            .subtitle {{ color:#94a3b8; margin-bottom:24px; font-size:14px; }}
+            .subtitle {{ color:#94a3b8; font-size:14px; }}
+            .toolbar {{ display:flex; gap:10px; align-items:center; }}
+            .btn-csv {{ background:#1e293b; color:#38bdf8; border:1px solid #38bdf8; padding:9px 14px; border-radius:6px; cursor:pointer; font-weight:600; font-size:13px; }}
+            .btn-csv:hover {{ background:#0f172a; }}
+            .btn-reload {{ background:#1e293b; color:#e2e8f0; border:1px solid #334155; padding:9px 14px; border-radius:6px; cursor:pointer; font-weight:600; font-size:13px; }}
+            .btn-reload:hover {{ background:#334155; }}
             .kpi-grid {{ display:grid; grid-template-columns:repeat(5,1fr); gap:16px; margin-bottom:28px; }}
             .kpi-card {{ background:#111827; border:1px solid #1e293b; border-radius:10px; padding:18px; }}
             .kpi-title {{ color:#94a3b8; font-size:11px; text-transform:uppercase; letter-spacing:0.06em; margin-bottom:8px; }}
@@ -196,8 +199,17 @@ def control_tower_ui():
         </style>
     </head>
     <body>
-        <h1>Synerbyte — Supply Chain Control Tower (Predictive Delay & AI Remediation)</h1>
-        <div class="subtitle">Détection prédictive déterministe + Agent RAG SLA (Human-in-the-Loop)</div>
+        <div class="topbar">
+            <div>
+                <h1>Synerbyte — Supply Chain Control Tower (Predictive Delay & AI Remediation)</h1>
+                <div class="subtitle">Source active : data/shipments_feed.csv • Détection prédictive + Agent RAG SLA (Human-in-the-Loop)</div>
+            </div>
+            <div class="toolbar">
+                <input type="file" id="csvFileInput" accept=".csv" style="display:none;" onchange="uploadCsvFile(this)" />
+                <button class="btn-csv" onclick="document.getElementById('csvFileInput').click()">Importer Fichier CSV</button>
+                <button class="btn-reload" onclick="reloadDefaultCsv()">Recharger CSV Défaut</button>
+            </div>
+        </div>
         <div class="kpi-grid">
             <div class="kpi-card"><div class="kpi-title">Expéditions Actives</div><div class="kpi-val">{total}</div></div>
             <div class="kpi-card"><div class="kpi-title">Risque Moyen</div><div class="kpi-val">{avg_score}%</div></div>
@@ -223,6 +235,25 @@ def control_tower_ui():
             async function approveShipment(id) {{
                 await fetch('/api/shipments/' + id + '/approve', {{ method: 'POST' }});
                 location.reload();
+            }}
+            async function reloadDefaultCsv() {{
+                await fetch('/api/shipments/reload-csv', {{ method: 'POST' }});
+                location.reload();
+            }}
+            async function uploadCsvFile(input) {{
+                if (!input.files || !input.files[0]) return;
+                const formData = new FormData();
+                formData.append('file', input.files[0]);
+                const res = await fetch('/api/shipments/upload-csv', {{
+                    method: 'POST',
+                    body: formData
+                }});
+                if (res.ok) {{
+                    location.reload();
+                }} else {{
+                    const err = await res.json();
+                    alert('Erreur import CSV : ' + (err.detail || 'Format invalide'));
+                }}
             }}
         </script>
     </body>

@@ -1,0 +1,6 @@
+﻿shipment_id,customer_name,route,customer_tier,carrier_id,distance_km,current_stage,hours_until_eta,hours_since_last_scan,pallets,is_weekend_ahead
+SHP-2026-8841,Industrie Auto Lyon,Lyon -> Madrid,TIER_1,CARRIER_A,1120,CREATED,20.0,16.0,6,true
+SHP-2026-8842,PharmaDistrib Sud,Marseille -> Paris,TIER_1,CARRIER_B,775,IN_TRANSIT_HUB,9.5,19.0,4,false
+SHP-2026-8843,Retail Nord Logistique,Lille -> Bordeaux,TIER_2,CARRIER_C,780,IN_TRANSIT_HUB,14.0,3.0,2,false
+SHP-2026-8844,AgroFrais Ouest,Nantes -> Strasbourg,TIER_2,CARRIER_A,830,PICKED_UP,15.0,6.0,5,false
+SHP-2026-8845,MecaPrecision Est,Strasbourg -> Munich,TIER_1,CARRIER_A,360,CREATED,7.5,14.0,3,true
